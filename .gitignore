@@ -13,9 +13,13 @@ captures/
 .kotlin/
 
 # Local build and signing artifacts
+.android-sdk/
 *.apk
 *.aab
 *.zip
 *.log
 *.jks
 *.keystore
+
+# Local test uploads
+.uploads/
