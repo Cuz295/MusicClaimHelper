@@ -27,7 +27,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var stopButton: Button
     private lateinit var modeAdaptive: RadioButton
     private lateinit var modeFixed: RadioButton
-    private lateinit var dwellInput: EditText
+    private lateinit var dwellExternalInput: EditText
+    private lateinit var dwellInternalInput: EditText
+    private lateinit var backAttemptsInput: EditText
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -57,33 +59,50 @@ class MainActivity : AppCompatActivity() {
 
         modeAdaptive = findViewById(R.id.modeAdaptive)
         modeFixed = findViewById(R.id.modeFixed)
-        dwellInput = findViewById(R.id.dwellSecondsInput)
+        dwellExternalInput = findViewById(R.id.dwellExternalInput)
+        dwellInternalInput = findViewById(R.id.dwellInternalInput)
+        backAttemptsInput = findViewById(R.id.backAttemptsInput)
         val prefs = getSharedPreferences(ClaimPrefs.NAME, MODE_PRIVATE)
         if (prefs.getString(ClaimPrefs.KEY_MODE, ClaimPrefs.MODE_ADAPTIVE) == ClaimPrefs.MODE_FIXED) {
             modeFixed.isChecked = true
         } else {
             modeAdaptive.isChecked = true
         }
-        dwellInput.setText(prefs.getFloat(ClaimPrefs.KEY_SECONDS, 3.0f).toString())
+        dwellExternalInput.setText(prefs.getFloat(ClaimPrefs.KEY_SECONDS_EXTERNAL, 2.0f).toString())
+        dwellInternalInput.setText(prefs.getFloat(ClaimPrefs.KEY_SECONDS_INTERNAL, 2.0f).toString())
+        backAttemptsInput.setText(prefs.getInt(ClaimPrefs.KEY_BACK_ATTEMPTS, 1).toString())
         val saveSettings = {
-            val seconds = dwellInput.text.toString().toFloatOrNull()?.coerceIn(0.5f, 15.0f) ?: 3.0f
             prefs.edit()
                 .putString(
                     ClaimPrefs.KEY_MODE,
                     if (modeFixed.isChecked) ClaimPrefs.MODE_FIXED else ClaimPrefs.MODE_ADAPTIVE
                 )
-                .putFloat(ClaimPrefs.KEY_SECONDS, seconds)
+                .putFloat(
+                    ClaimPrefs.KEY_SECONDS_EXTERNAL,
+                    dwellExternalInput.text.toString().toFloatOrNull()?.coerceIn(0.5f, 15.0f) ?: 2.0f
+                )
+                .putFloat(
+                    ClaimPrefs.KEY_SECONDS_INTERNAL,
+                    dwellInternalInput.text.toString().toFloatOrNull()?.coerceIn(0.5f, 15.0f) ?: 2.0f
+                )
+                .putInt(
+                    ClaimPrefs.KEY_BACK_ATTEMPTS,
+                    backAttemptsInput.text.toString().toIntOrNull()?.coerceIn(0, 3) ?: 1
+                )
                 .apply()
         }
         modeAdaptive.setOnCheckedChangeListener { _, _ -> saveSettings() }
         modeFixed.setOnCheckedChangeListener { _, _ -> saveSettings() }
-        dwellInput.addTextChangedListener(object : TextWatcher {
+        val watcher = object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: android.text.Editable?) {
                 saveSettings()
             }
-        })
+        }
+        dwellExternalInput.addTextChangedListener(watcher)
+        dwellInternalInput.addTextChangedListener(watcher)
+        backAttemptsInput.addTextChangedListener(watcher)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=

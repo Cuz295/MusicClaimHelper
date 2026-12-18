@@ -9,7 +9,9 @@ import java.util.Locale
 object ClaimPrefs {
     const val NAME = "claim_settings"
     const val KEY_MODE = "dwell_mode"
-    const val KEY_SECONDS = "dwell_seconds"
+    const val KEY_SECONDS_EXTERNAL = "dwell_seconds_external"
+    const val KEY_SECONDS_INTERNAL = "dwell_seconds_internal"
+    const val KEY_BACK_ATTEMPTS = "back_attempts"
     const val MODE_ADAPTIVE = "adaptive"
     const val MODE_FIXED = "fixed"
 }

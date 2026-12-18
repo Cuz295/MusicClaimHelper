@@ -180,8 +180,9 @@ class ClaimAccessibilityService : AccessibilityService() {
 
             clickRetryUsed = false
             // 任务只要求从跳转起满 5 秒，返回途中（含最近任务）时间也计入，因此停留秒数可配置。
-            val dwellMs = (configuredDwellMs() + dwellExtraMs).coerceAtMost(15_000)
-            ClaimStatus.log("广告目标已显示，保持页面 ${formatSeconds(dwellMs)}（${dwellModeLabel()}）")
+            val dwellMs = (configuredDwellMs(destination) + dwellExtraMs).coerceAtMost(15_000)
+            val typeLabel = if (destination == AdDestination.EXTERNAL_APP) "第三方" else "音乐内"
+            ClaimStatus.log("广告目标已显示，保持页面 ${formatSeconds(dwellMs)}（${dwellModeLabel()}·$typeLabel）")
             delay(dwellMs)
 
             ClaimStatus.log("正在通过系统导航返回任务页")
@@ -347,21 +348,21 @@ class ClaimAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun returnTowardTaskPage(destination: AdDestination) {
-        when (destination) {
-            AdDestination.EXTERNAL_APP -> {
-                // 无障碍全局返回不依赖后台启动应用权限。
-                performGlobalAction(GLOBAL_ACTION_BACK)
-            }
-            AdDestination.INTERNAL_PAGE -> {
-                if (!clickNativeClose()) performGlobalAction(GLOBAL_ACTION_BACK)
-            }
+        if (destination == AdDestination.INTERNAL_PAGE) {
+            // 内置广告页优先点关闭，其次系统返回。
+            if (!clickNativeClose()) performGlobalAction(GLOBAL_ACTION_BACK)
+            delay(1_200)
         }
-        delay(1_200)
+        // 跳转第三方的返回策略（次数可配）统一由 navigateBackToTaskPage 执行。
     }
 
     private suspend fun navigateBackToTaskPage(): OcrPage? {
         var inMusicBackCount = 0
-        var step = 0
+        val backAttempts = configuredBackAttempts()
+        var backUsed = 0
+        var recentsUsed = 0
+        var extraBackUsed = 0
+        var launchUsed = 0
         while (true) {
             currentCoroutineContext().ensureActive()
             if (clickNativeText("本次允许")) {
@@ -382,22 +383,30 @@ class ClaimAccessibilityService : AccessibilityService() {
                     continue
                 }
             }
-            // 第三方页面：返回次数不可控（微信小程序链路可能要返回很多次）。
-            // 两次返回仍未回到任务页就尽早转最近任务选音乐卡片（实测约 4 秒且落点可控），
-            // 之后交替补返回与最近任务，最后才唤起已有音乐任务。
-            when (step++) {
-                0, 2, 4 -> {
-                    ClaimStatus.log("第三方页面系统返回（第 ${step / 2 + 1} 次）")
+            // 第三方页面：按设置次数试返回（返回常常无效且白耗时间，可设 0 直接跳过），
+            // 随后用最近任务切回；最近任务未成时再补一次返回，最后唤起已有音乐任务。
+            when {
+                backUsed < backAttempts -> {
+                    backUsed++
+                    ClaimStatus.log("第三方页面系统返回（第 $backUsed/$backAttempts 次）")
                     performGlobalAction(GLOBAL_ACTION_BACK)
                     delay(1_300)
                 }
-                1, 3 -> {
-                    ClaimStatus.log("未回到任务页，提前尝试最近任务（第 ${(step + 1) / 2} 轮）")
+                recentsUsed < 2 -> {
+                    recentsUsed++
+                    ClaimStatus.log("通过最近任务切回任务页（第 $recentsUsed 轮）")
                     selectMusicFromRecents()
                     delay(600)
                 }
-                5, 6 -> {
-                    ClaimStatus.log("最后尝试唤起已有音乐任务（第 ${step - 5} 次）")
+                extraBackUsed < 1 -> {
+                    extraBackUsed++
+                    ClaimStatus.log("最近任务未成，补一次系统返回")
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    delay(1_300)
+                }
+                launchUsed < 2 -> {
+                    launchUsed++
+                    ClaimStatus.log("最后尝试唤起已有音乐任务（第 $launchUsed 次）")
                     launchMusic()
                     delay(1_800)
                 }
@@ -416,10 +425,20 @@ class ClaimAccessibilityService : AccessibilityService() {
         return "前台：$pkg，识别：$sample"
     }
 
-    private fun configuredDwellMs(): Long {
-        val seconds = getSharedPreferences(ClaimPrefs.NAME, MODE_PRIVATE)
-            .getFloat(ClaimPrefs.KEY_SECONDS, 3.0f)
+    private fun configuredDwellMs(destination: AdDestination): Long {
+        val prefs = getSharedPreferences(ClaimPrefs.NAME, MODE_PRIVATE)
+        val seconds = if (destination == AdDestination.EXTERNAL_APP) {
+            prefs.getFloat(ClaimPrefs.KEY_SECONDS_EXTERNAL, 2.0f)
+        } else {
+            prefs.getFloat(ClaimPrefs.KEY_SECONDS_INTERNAL, 2.0f)
+        }
         return (seconds * 1000).toLong().coerceIn(500L, 15_000L)
+    }
+
+    private fun configuredBackAttempts(): Int {
+        return getSharedPreferences(ClaimPrefs.NAME, MODE_PRIVATE)
+            .getInt(ClaimPrefs.KEY_BACK_ATTEMPTS, 1)
+            .coerceIn(0, 3)
     }
 
     private fun isAdaptiveDwell(): Boolean {
