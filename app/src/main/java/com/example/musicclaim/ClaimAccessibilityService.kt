@@ -334,7 +334,7 @@ class ClaimAccessibilityService : AccessibilityService() {
                 // 已回到音乐但还不是任务页：多为广告链中间页，优先关闭，其次返回上一级。
                 if (inMusicBackCount < 3) {
                     inMusicBackCount++
-                    val sample = page?.fullText?.replace('\n', ' ')?.take(40).orEmpty("（截图为空）")
+                    val sample = page?.fullText?.replace('\n', ' ')?.take(40) ?: "（截图为空）"
                     ClaimStatus.log("回到音乐但未识别到任务页（$sample），继续关闭/返回")
                     if (!clickNativeClose()) performGlobalAction(GLOBAL_ACTION_BACK)
                     delay(1_300)
@@ -370,7 +370,7 @@ class ClaimAccessibilityService : AccessibilityService() {
     private suspend fun describeForeground(): String {
         val pkg = activePackage().ifEmpty { "未知" }
         val sample = captureOcrSafe()
-            ?.fullText?.replace('\n', ' ')?.take(60).orEmpty("（截图识别为空）")
+            ?.fullText?.replace('\n', ' ')?.take(60) ?: "（截图识别为空）"
         return "前台：$pkg，识别：$sample"
     }
 
