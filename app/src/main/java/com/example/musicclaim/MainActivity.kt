@@ -6,7 +6,10 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.TextWatcher
 import android.widget.Button
+import android.widget.EditText
+import android.widget.RadioButton
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -22,6 +25,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var logText: TextView
     private lateinit var startButton: Button
     private lateinit var stopButton: Button
+    private lateinit var modeAdaptive: RadioButton
+    private lateinit var modeFixed: RadioButton
+    private lateinit var dwellInput: EditText
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,6 +54,36 @@ class MainActivity : AppCompatActivity() {
         stopButton.setOnClickListener {
             ClaimAccessibilityService.instance?.stopClaim()
         }
+
+        modeAdaptive = findViewById(R.id.modeAdaptive)
+        modeFixed = findViewById(R.id.modeFixed)
+        dwellInput = findViewById(R.id.dwellSecondsInput)
+        val prefs = getSharedPreferences(ClaimPrefs.NAME, MODE_PRIVATE)
+        if (prefs.getString(ClaimPrefs.KEY_MODE, ClaimPrefs.MODE_ADAPTIVE) == ClaimPrefs.MODE_FIXED) {
+            modeFixed.isChecked = true
+        } else {
+            modeAdaptive.isChecked = true
+        }
+        dwellInput.setText(prefs.getFloat(ClaimPrefs.KEY_SECONDS, 3.0f).toString())
+        val saveSettings = {
+            val seconds = dwellInput.text.toString().toFloatOrNull()?.coerceIn(0.5f, 15.0f) ?: 3.0f
+            prefs.edit()
+                .putString(
+                    ClaimPrefs.KEY_MODE,
+                    if (modeFixed.isChecked) ClaimPrefs.MODE_FIXED else ClaimPrefs.MODE_ADAPTIVE
+                )
+                .putFloat(ClaimPrefs.KEY_SECONDS, seconds)
+                .apply()
+        }
+        modeAdaptive.setOnCheckedChangeListener { _, _ -> saveSettings() }
+        modeFixed.setOnCheckedChangeListener { _, _ -> saveSettings() }
+        dwellInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) {
+                saveSettings()
+            }
+        })
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=

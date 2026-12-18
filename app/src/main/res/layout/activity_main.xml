@@ -26,6 +26,71 @@
             android:textSize="16sp" />
 
         <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:text="广告停留设置（Beta）"
+            android:textStyle="bold"
+            android:textSize="16sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:lineSpacingExtra="3dp"
+            android:text="任务要求从跳转起满 5 秒即可，返回途中时间也计入。自适应模式：先按设定秒数停留，某任务进度未增加后自动多停留 2.5 秒；固定模式：始终停留设定秒数。"
+            android:textSize="13sp" />
+
+        <RadioGroup
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <RadioButton
+                android:id="@+id/modeAdaptive"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:checked="true"
+                android:text="自适应停留" />
+
+            <RadioButton
+                android:id="@+id/modeFixed"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="16dp"
+                android:text="固定停留" />
+        </RadioGroup>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="停留秒数："
+                android:textSize="15sp" />
+
+            <EditText
+                android:id="@+id/dwellSecondsInput"
+                android:layout_width="90dp"
+                android:layout_height="wrap_content"
+                android:digits="0123456789."
+                android:inputType="numberDecimal"
+                android:text="3.0" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="秒（0.5 ~ 15，修改后自动保存）"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <TextView
             android:id="@+id/serviceStatus"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
