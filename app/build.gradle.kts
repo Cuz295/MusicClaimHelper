@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.musicclaim"
         minSdk = 30
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.3.7-beta1"
+        versionCode = 13
+        versionName = "0.3.7-beta2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

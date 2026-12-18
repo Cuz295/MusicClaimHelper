@@ -38,7 +38,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:lineSpacingExtra="3dp"
-            android:text="任务要求从跳转起满 5 秒即可，返回途中时间也计入。自适应模式：先按设定秒数停留，某任务进度未增加后自动多停留 2.5 秒；固定模式：始终停留设定秒数。"
+            android:text="任务要求从跳转起满 5 秒即可，返回途中时间也计入。停留秒数按广告类型分别设置；自适应模式在某任务进度未增加后自动多停留 2.5 秒。"
             android:textSize="13sp" />
 
         <RadioGroup
@@ -72,21 +72,76 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="停留秒数："
+                android:text="第三方广告停留："
                 android:textSize="15sp" />
 
             <EditText
-                android:id="@+id/dwellSecondsInput"
-                android:layout_width="90dp"
+                android:id="@+id/dwellExternalInput"
+                android:layout_width="80dp"
                 android:layout_height="wrap_content"
                 android:digits="0123456789."
                 android:inputType="numberDecimal"
-                android:text="3.0" />
+                android:text="2.0" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="秒"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="音乐内广告停留："
+                android:textSize="15sp" />
+
+            <EditText
+                android:id="@+id/dwellInternalInput"
+                android:layout_width="80dp"
+                android:layout_height="wrap_content"
+                android:digits="0123456789."
+                android:inputType="numberDecimal"
+                android:text="2.0" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="秒（0.5 ~ 15，修改后自动保存）"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="第三方返回次数："
+                android:textSize="15sp" />
+
+            <EditText
+                android:id="@+id/backAttemptsInput"
+                android:layout_width="60dp"
+                android:layout_height="wrap_content"
+                android:inputType="number"
+                android:text="1" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="次（0 ~ 3；0 = 不按返回，直接用最近任务切回）"
                 android:textSize="13sp" />
         </LinearLayout>
 
