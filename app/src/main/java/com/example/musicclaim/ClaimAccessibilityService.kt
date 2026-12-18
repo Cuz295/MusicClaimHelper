@@ -1,0 +1,700 @@
+package com.example.musicclaim
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Path
+import android.graphics.Rect
+import android.view.Display
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+class ClaimAccessibilityService : AccessibilityService() {
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var runJob: Job? = null
+    private var ocrHelper: OcrHelper? = null
+
+    @Volatile
+    private var lastPackageName: String = ""
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        ClaimStatus.setServiceConnected(true)
+        ClaimStatus.log("无障碍服务已连接")
+        createNotificationChannel()
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        event?.packageName?.toString()?.takeIf { it.isNotEmpty() }?.let {
+            lastPackageName = it
+        }
+    }
+
+    override fun onInterrupt() = Unit
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        stopClaim()
+        instance = null
+        ClaimStatus.setServiceConnected(false)
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        runJob?.cancel()
+        serviceScope.cancel()
+        ocrHelper?.close()
+        ocrHelper = null
+        if (instance === this) instance = null
+        ClaimStatus.setServiceConnected(false)
+        super.onDestroy()
+    }
+
+    fun startClaim() {
+        if (runJob?.isActive == true) {
+            ClaimStatus.log("任务已在运行，请勿重复启动")
+            return
+        }
+        runJob = serviceScope.launch {
+            try {
+                runClaimInternal()
+            } catch (cancelled: CancellationException) {
+                ClaimStatus.update("任务已停止", false)
+            } catch (error: Exception) {
+                val message = error.message ?: error.javaClass.simpleName
+                ClaimStatus.update("已暂停：$message", false)
+                notifyUser("任务需要人工处理", message)
+            } finally {
+                runJob = null
+            }
+        }
+    }
+
+    fun stopClaim() {
+        if (runJob?.isActive == true) {
+            ClaimStatus.update("正在停止任务…", false)
+            runJob?.cancel()
+        }
+    }
+
+    private suspend fun runClaimInternal() {
+        ClaimStatus.update("正在返回你预先打开的小米音乐任务页", true)
+        // 仅把现有小米音乐任务带回前台，不执行任何入口导航或弹窗操作。
+        launchMusic()
+        delay(2_000)
+        processTasks()
+    }
+
+    private suspend fun processTasks() {
+        var page = waitForTaskPage(20_000)
+            ?: error("没有识别到任务页。请先在小米音乐中手动打开“看视频兑豪华绿钻”页面，再切换到助手启动")
+        var progress = TaskProgressParser.parse(page.fullText) ?: 0
+        var unchangedCount = 0
+        var clickRetryUsed = false
+        var swipeCount = 0
+        var round = 0
+        ClaimStatus.update("已读取任务进度：$progress/5", true)
+
+        while (progress < REQUIRED_TASKS) {
+            currentCoroutineContext().ensureActive()
+            if (++round > 14) error("任务轮次过多，已停止以防重复操作")
+
+            val browseButton = page.find("去浏览")
+            val initialClaimButton = if (progress == 0 && browseButton == null) {
+                page.find("点击领取")
+            } else {
+                null
+            }
+            if (browseButton == null && initialClaimButton == null) {
+                if (swipeCount < 3) {
+                    swipeCount++
+                    ClaimStatus.log("当前屏幕没有任务按钮，向上滑动查找任务")
+                    swipeUp(page)
+                    delay(1_300)
+                    page = captureOcrSafe() ?: error("滑动后无法识别任务页")
+                    continue
+                }
+                error("找不到可执行的“去浏览”任务")
+            }
+
+            val isInitialClaim = browseButton == null
+            val actionButton = browseButton ?: initialClaimButton!!
+            ClaimStatus.update(
+                if (isInitialClaim) "开始首个“点击领取”浏览任务" else "开始第 ${progress + 1} 个浏览任务",
+                true
+            )
+            if (!clickOcrLine(actionButton)) {
+                error("系统取消了任务按钮点击，请重新启动后再试")
+            }
+
+            val destination = waitForAdDestination()
+            if (destination == null) {
+                val checkPage = captureOcrSafe()
+                val newProgress = checkPage?.let { TaskProgressParser.parse(it.fullText) }
+                val isRealTaskPage = checkPage != null && activePackage() == MUSIC_PACKAGE && isTaskPage(checkPage)
+                if (isRealTaskPage && newProgress != null && newProgress > progress) {
+                    progress = newProgress
+                    page = checkPage
+                    unchangedCount = 0
+                    clickRetryUsed = false
+                    swipeCount = 0
+                    continue
+                }
+                // 部分版本首次“点击领取”只展开任务列表，不进入广告。
+                if (isInitialClaim && isRealTaskPage && checkPage.has("去浏览")) {
+                    page = checkPage
+                    ClaimStatus.log("首次按钮已展开任务列表，继续查找“去浏览”")
+                    continue
+                }
+                if (isRealTaskPage && !clickRetryUsed) {
+                    clickRetryUsed = true
+                    unchangedCount = 1
+                    page = checkPage
+                    ClaimStatus.log("页面未进入广告，重新点击当前任务一次")
+                    delay(800)
+                    continue
+                }
+                if (isRealTaskPage) {
+                    error("连续两次点击都未进入广告，已停止；请检查网络或手动打开一次广告")
+                }
+                error("任务按钮点击后页面没有变化，已停止以防重复操作")
+            }
+
+            clickRetryUsed = false
+            ClaimStatus.log("广告目标已显示，保持页面 5.5 秒")
+            delay(5_500)
+
+            ClaimStatus.log("正在通过系统导航返回任务页")
+            returnTowardTaskPage(destination)
+            var returnedPage = waitForTaskPage(if (destination == AdDestination.EXTERNAL_APP) 3_500 else 6_000)
+            if (returnedPage == null && destination == AdDestination.EXTERNAL_APP) {
+                ClaimStatus.log("返回键未回到音乐，尝试最近任务")
+                selectMusicFromRecents()
+                returnedPage = waitForTaskPage(6_000)
+            }
+            if (returnedPage == null && destination == AdDestination.EXTERNAL_APP) {
+                ClaimStatus.log("最近任务仍未回到任务页，最后尝试唤起已有音乐任务")
+                launchMusic()
+                returnedPage = waitForTaskPage(5_000)
+            }
+            page = returnedPage
+                ?: error("系统返回、最近任务和最后唤起均未回到任务页；请手动返回后重新启动，已完成的进度不会丢失")
+
+            val newProgress = TaskProgressParser.parse(page.fullText)
+            if (newProgress == null) {
+                error("返回了任务页，但 OCR 没有读到 n/5 进度")
+            }
+
+            if (newProgress > progress) {
+                ClaimStatus.update("任务进度已确认：$newProgress/5", true)
+                progress = newProgress
+                unchangedCount = 0
+                clickRetryUsed = false
+                swipeCount = 0
+            } else {
+                unchangedCount++
+                ClaimStatus.log("返回后进度仍为 $progress/5（第 $unchangedCount 次）")
+                if (unchangedCount >= 2) {
+                    error("同一任务完成后进度没有增加，请手动检查该广告任务")
+                }
+                delay(1_500)
+            }
+        }
+
+        completeClaim(page)
+    }
+
+    private suspend fun completeClaim(taskPage: OcrPage) {
+        ClaimStatus.update("已完成 5/5，正在自动领取会员", true)
+
+        if (taskPage.has("恭喜获得1天豪华绿钻")) {
+            val confirmButton = taskPage.find("立即领取")
+                ?: error("领取弹窗中找不到“立即领取”")
+            clickOcrLine(confirmButton)
+            delay(1_800)
+        } else {
+            val claimButton = taskPage.find("立即领取") ?: taskPage.find("点击领取")
+                ?: error("已到 5/5，但找不到顶部“立即领取”")
+            clickOcrLine(claimButton)
+            delay(1_800)
+
+            val confirmationPage = captureOcrSafe()
+            if (confirmationPage?.has("恭喜获得1天豪华绿钻") == true) {
+                val confirmButton = confirmationPage.find("立即领取")
+                    ?: error("领取确认弹窗中找不到“立即领取”")
+                clickOcrLine(confirmButton)
+                delay(1_800)
+            }
+        }
+
+        val verificationPage = captureOcrSafe()
+        val verified = verificationPage?.let {
+            it.has("已领取") || it.has("领取成功") || it.has("今日已领取")
+        } == true
+        val message = if (verified) "会员领取状态已确认" else "已执行自动领取，请在“记录”中核对是否到账"
+        ClaimStatus.update(message, false)
+        notifyUser("绿钻领取流程已完成", message)
+    }
+
+    private suspend fun waitForAdDestination(): AdDestination? {
+        var internalStableFrames = 0
+        var externalStableFrames = 0
+        var unchangedTaskFrames = 0
+
+        repeat(36) {
+            currentCoroutineContext().ensureActive()
+
+            if (clickNativeText("本次允许")) {
+                ClaimStatus.log("已点击系统弹窗“本次允许”")
+                internalStableFrames = 0
+                externalStableFrames = 0
+                unchangedTaskFrames = 0
+                delay(1_200)
+                return@repeat
+            }
+
+            when (activePackage()) {
+                MUSIC_PACKAGE, SECURITY_PACKAGE, packageName,
+                "com.android.systemui", "com.miui.home", "", "android" -> {
+                    externalStableFrames = 0
+                }
+                else -> {
+                    externalStableFrames++
+                    if (externalStableFrames >= 2) return AdDestination.EXTERNAL_APP
+                }
+            }
+
+            if (activePackage() == MUSIC_PACKAGE) {
+                val current = captureOcrSafe()
+                if (current != null && isTaskPage(current)) {
+                    internalStableFrames = 0
+                    unchangedTaskFrames++
+                    // 页面一直没有变化时尽快报告点击无效，由上层有限重试。
+                    if (unchangedTaskFrames >= 6) return null
+                } else if (current != null && current.lines.isNotEmpty()) {
+                    unchangedTaskFrames = 0
+                    internalStableFrames++
+                    if (internalStableFrames >= 2) return AdDestination.INTERNAL_PAGE
+                } else {
+                    internalStableFrames = 0
+                    unchangedTaskFrames = 0
+                }
+            } else {
+                unchangedTaskFrames = 0
+            }
+            delay(550)
+        }
+        return null
+    }
+
+    private suspend fun returnTowardTaskPage(destination: AdDestination) {
+        when (destination) {
+            AdDestination.EXTERNAL_APP -> {
+                // 无障碍全局返回不依赖后台启动应用权限。
+                performGlobalAction(GLOBAL_ACTION_BACK)
+            }
+            AdDestination.INTERNAL_PAGE -> {
+                if (!clickNativeClose()) performGlobalAction(GLOBAL_ACTION_BACK)
+            }
+        }
+        delay(1_200)
+    }
+
+    private suspend fun selectMusicFromRecents() {
+        repeat(2) { attempt ->
+            currentCoroutineContext().ensureActive()
+            if (rootInActiveWindow?.packageName?.toString() == MUSIC_PACKAGE) return
+            if (!performGlobalAction(GLOBAL_ACTION_RECENTS)) {
+                ClaimStatus.log("系统拒绝了最近任务操作")
+                return
+            }
+            delay(1_700)
+
+            // 优先使用系统控件；点击后必须验证前台应用，不能把 performAction=true 当成成功。
+            if (attempt == 0 && (
+                    clickNativeText("音乐", exactOnly = true) ||
+                        clickNativeText("小米音乐", exactOnly = true)
+                    )
+            ) {
+                if (waitForMusicForeground(2_500)) return
+                ClaimStatus.log("音乐原生标签点击后未进入前台，改用截图识别")
+            }
+
+            val recentsPage = captureOcrSafe()
+            if (recentsPage == null) {
+                ClaimStatus.log("最近任务页面截图识别失败")
+                return@repeat
+            }
+
+            val taskTitle = findRecentTaskTitle(recentsPage)
+            val musicLabel = findRecentMusicLabel(recentsPage)
+            val musicCard = musicLabel ?: taskTitle
+            if (musicCard == null) {
+                val visibleText = recentsPage.fullText.replace('\n', ' ').take(120)
+                ClaimStatus.log("最近任务中未找到音乐卡片；识别内容：$visibleText")
+                return@repeat
+            }
+
+            ClaimStatus.log("最近任务中点击候选：${musicCard.normalized.take(24)}（第 ${attempt + 1} 轮）")
+            val labelClickCompleted = clickOcrLine(musicCard)
+            if (labelClickCompleted && waitForMusicForeground(2_500)) return
+            if (!labelClickCompleted) ClaimStatus.log("系统取消了最近任务候选点击")
+
+            // 小标签可能被识别缺字或偏离可点击区域，重新截图后改点缩略图/卡片中部。
+            val retryPage = captureOcrSafe() ?: return@repeat
+            val retryTitle = findRecentTaskTitle(retryPage)
+            val retryLabel = findRecentMusicLabel(retryPage)
+            val bodyClickCompleted = when {
+                retryTitle != null && retryTitle.bounds != musicCard.bounds -> clickOcrLine(retryTitle)
+                retryLabel != null -> clickRecentCardBody(retryLabel, retryPage)
+                else -> false
+            }
+            if (bodyClickCompleted) {
+                ClaimStatus.log("标签点击未生效，已改点音乐卡片区域")
+                if (waitForMusicForeground(2_500)) return
+            }
+            ClaimStatus.log("第 ${attempt + 1} 轮最近任务点击仍未进入音乐")
+        }
+    }
+
+    private fun findRecentTaskTitle(page: OcrPage): OcrLine? {
+        return page.lines.filter {
+            it.normalized.contains("看视频兑豪华绿钻") ||
+                it.normalized.contains("看视频兑换豪华绿钻")
+        }.maxByOrNull { it.bounds.width() * it.bounds.height() }
+    }
+
+    private fun findRecentMusicLabel(page: OcrPage): OcrLine? {
+        return page.lines.firstOrNull {
+            it.normalized == "音乐" || it.normalized == "小米音乐"
+        } ?: page.lines.firstOrNull { it.normalized.contains("小米音乐") }
+            ?: page.lines.firstOrNull {
+                // 兼容实机出现的“6音乐”“[音乐”等 OCR 缺字/多字结果。
+                it.normalized.length <= 4 && it.normalized.endsWith("乐") &&
+                    !it.normalized.contains("绿钻")
+            }
+    }
+
+    private suspend fun clickRecentCardBody(label: OcrLine, page: OcrPage): Boolean {
+        val x = label.bounds.exactCenterX().coerceIn(page.width * 0.08f, page.width * 0.92f)
+        val spaceAbove = label.bounds.top.toFloat()
+        val spaceBelow = (page.height - label.bounds.bottom).toFloat()
+        val offset = page.height * 0.20f
+        val rawY = if (spaceBelow >= spaceAbove) {
+            label.bounds.bottom + minOf(offset, spaceBelow * 0.45f)
+        } else {
+            label.bounds.top - minOf(offset, spaceAbove * 0.45f)
+        }
+        val y = rawY.coerceIn(page.height * 0.08f, page.height * 0.92f)
+        return clickAt(x, y)
+    }
+
+    private suspend fun waitForTaskPage(timeoutMs: Long): OcrPage? {
+        val started = System.currentTimeMillis()
+        while (System.currentTimeMillis() - started < timeoutMs) {
+            currentCoroutineContext().ensureActive()
+            if (clickNativeText("本次允许")) delay(800)
+            // 最近任务中的缩略图也包含任务页文字，必须同时确认真实前台包名。
+            if (activePackage() == MUSIC_PACKAGE) {
+                val page = captureOcrSafe()
+                if (page != null && isTaskPage(page)) return page
+            }
+            delay(900)
+        }
+        return null
+    }
+
+    private fun isTaskPage(page: OcrPage): Boolean {
+        return page.has("看视频兑豪华绿钻") || page.has("看视频兑换豪华绿钻") ||
+            page.has("去浏览") ||
+            (page.has("未完成") && TaskProgressParser.parse(page.fullText) != null)
+    }
+
+    private suspend fun dismissKnownPopup(page: OcrPage): Boolean {
+        val kind = when {
+            page.has("今日将失去豪华绿钻全部权益") -> PopupKind.MEMBERSHIP_EXPIRY
+            page.has("签到领福利") && page.has("立即签到") -> PopupKind.SIGN_IN
+            page.has("提现焕新升级") && page.has("立即提现") -> PopupKind.CASH_PROMOTION
+            else -> return false
+        }
+
+        ClaimStatus.log("关闭已识别弹窗：${kind.logName}")
+        if (clickNativeClose(kind.closeX, kind.closeY)) return true
+        return clickNormalized(kind.closeX, kind.closeY, page.width, page.height)
+    }
+
+    private suspend fun clickEarnTab(): Boolean {
+        if (clickVisibleText("赚钱")) return true
+        // “福利”必须精确匹配，避免误点首页上方的“领福利”。
+        if (clickVisibleText("福利", exactOnly = true)) return true
+
+        // 文字识别偶发失败时，只有确认是底部五栏首页才使用第四栏位置。
+        val page = captureOcrSafe() ?: return false
+        if (page.has("我的") && (page.has("发现") || page.has("听书"))) {
+            ClaimStatus.log("未读到入口文字，按已确认的底部导航点击第四栏")
+            return clickNormalized(0.70f, 0.94f, page.width, page.height)
+        }
+        return false
+    }
+
+    private suspend fun clickVisibleText(text: String, exactOnly: Boolean = false): Boolean {
+        if (clickNativeText(text, exactOnly)) return true
+        val page = captureOcrSafe() ?: return false
+        val line = if (exactOnly) {
+            val target = TextNormalization.normalize(text)
+            page.lines.filter { it.normalized == target }.minByOrNull { it.bounds.top }
+        } else {
+            page.find(text)
+        } ?: return false
+        return clickOcrLine(line)
+    }
+
+    private fun clickNativeText(text: String, exactOnly: Boolean = false): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val nodes = flatten(root).filter {
+            val nodeText = TextNormalization.normalize(it.text?.toString().orEmpty())
+            val description = TextNormalization.normalize(it.contentDescription?.toString().orEmpty())
+            if (exactOnly) nodeText == text || description == text
+            else nodeText.contains(text) || description.contains(text)
+        }
+        val exact = nodes.firstOrNull {
+            TextNormalization.normalize(it.text?.toString().orEmpty()) == text ||
+                TextNormalization.normalize(it.contentDescription?.toString().orEmpty()) == text
+        }
+        return clickNodeOrParent(exact ?: nodes.firstOrNull())
+    }
+
+    private fun clickNativeClose(expectedX: Float? = null, expectedY: Float? = null): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val screenWidth = resources.displayMetrics.widthPixels
+        val screenHeight = resources.displayMetrics.heightPixels
+        val candidates = flatten(root).filter { node ->
+            val text = node.text?.toString()?.trim().orEmpty()
+            val description = node.contentDescription?.toString()?.trim().orEmpty()
+            val id = node.viewIdResourceName.orEmpty().lowercase()
+            val isClose = text in CLOSE_LABELS || description in CLOSE_LABELS ||
+                CLOSE_ID_PARTS.any { id.contains(it) }
+            if (!isClose) return@filter false
+
+            if (expectedX != null && expectedY != null) {
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                val nearExpectedPosition =
+                    kotlin.math.abs(bounds.exactCenterX() / screenWidth - expectedX) < 0.14f &&
+                        kotlin.math.abs(bounds.exactCenterY() / screenHeight - expectedY) < 0.10f
+                if (!nearExpectedPosition) return@filter false
+            }
+            true
+        }
+        return clickNodeOrParent(candidates.firstOrNull())
+    }
+
+    private fun clickNodeOrParent(node: AccessibilityNodeInfo?): Boolean {
+        var current = node ?: return false
+        repeat(7) {
+            if (current.isEnabled && current.isClickable) {
+                return current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
+            current = current.parent ?: return false
+        }
+        return false
+    }
+
+    private fun flatten(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
+        val result = mutableListOf<AccessibilityNodeInfo>()
+        fun visit(node: AccessibilityNodeInfo) {
+            result += node
+            for (index in 0 until node.childCount) {
+                node.getChild(index)?.let(::visit)
+            }
+        }
+        visit(root)
+        return result
+    }
+
+    private suspend fun captureOcrSafe(): OcrPage? {
+        return try {
+            val bitmap = captureScreen()
+            try {
+                ocr().recognize(bitmap)
+            } finally {
+                bitmap.recycle()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun ocr(): OcrHelper = ocrHelper ?: OcrHelper().also { ocrHelper = it }
+
+    private suspend fun captureScreen(): Bitmap = suspendCancellableCoroutine { continuation ->
+        takeScreenshot(
+            Display.DEFAULT_DISPLAY,
+            mainExecutor,
+            object : TakeScreenshotCallback {
+                override fun onSuccess(result: ScreenshotResult) {
+                    try {
+                        val hardwareBitmap = Bitmap.wrapHardwareBuffer(
+                            result.hardwareBuffer,
+                            result.colorSpace
+                        )
+                        val copy = hardwareBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                        hardwareBitmap?.recycle()
+                        result.hardwareBuffer.close()
+                        if (copy != null) continuation.resume(copy)
+                        else continuation.resumeWithException(IllegalStateException("截图为空"))
+                    } catch (error: Exception) {
+                        continuation.resumeWithException(error)
+                    }
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    continuation.resumeWithException(
+                        IllegalStateException("系统截图失败，错误码 $errorCode")
+                    )
+                }
+            }
+        )
+    }
+
+    private suspend fun clickOcrLine(line: OcrLine): Boolean {
+        return clickAt(
+            line.bounds.exactCenterX(),
+            line.bounds.exactCenterY()
+        )
+    }
+
+    private suspend fun clickNormalized(x: Float, y: Float, width: Int, height: Int): Boolean {
+        return clickAt(x * width, y * height)
+    }
+
+    private suspend fun clickAt(x: Float, y: Float): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 90)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build())
+    }
+
+    private suspend fun swipeUp(page: OcrPage): Boolean {
+        val x = page.width * 0.50f
+        val path = Path().apply {
+            moveTo(x, page.height * 0.78f)
+            lineTo(x, page.height * 0.34f)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 450)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build())
+    }
+
+    private suspend fun dispatchGesture(gesture: GestureDescription): Boolean =
+        suspendCancellableCoroutine { continuation ->
+            dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        continuation.resume(true)
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        continuation.resume(false)
+                    }
+                },
+                null
+            )
+        }
+
+    private suspend fun waitForMusicForeground(timeoutMs: Long): Boolean {
+        val started = System.currentTimeMillis()
+        while (System.currentTimeMillis() - started < timeoutMs) {
+            currentCoroutineContext().ensureActive()
+            if (rootInActiveWindow?.packageName?.toString() == MUSIC_PACKAGE) return true
+            delay(250)
+        }
+        return rootInActiveWindow?.packageName?.toString() == MUSIC_PACKAGE
+    }
+
+    private fun activePackage(): String {
+        return rootInActiveWindow?.packageName?.toString()
+            ?.takeIf { it.isNotEmpty() }
+            ?: lastPackageName
+    }
+
+    private fun launchMusic() {
+        val intent = packageManager.getLaunchIntentForPackage(MUSIC_PACKAGE)
+            ?: error("没有找到小米音乐（$MUSIC_PACKAGE）")
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(intent)
+    }
+
+    private fun createNotificationChannel() {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_ID,
+                "任务状态",
+                NotificationManager.IMPORTANCE_DEFAULT
+            )
+        )
+    }
+
+    private fun notifyUser(title: String, message: String) {
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_app)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setAutoCancel(true)
+            .build()
+        try {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification)
+        } catch (_: SecurityException) {
+            ClaimStatus.log("系统未允许通知权限，请在应用内查看运行状态")
+        }
+    }
+
+    private enum class AdDestination {
+        EXTERNAL_APP,
+        INTERNAL_PAGE
+    }
+
+    private enum class PopupKind(
+        val logName: String,
+        val closeX: Float,
+        val closeY: Float
+    ) {
+        MEMBERSHIP_EXPIRY("会员到期提醒", 0.908f, 0.655f),
+        SIGN_IN("签到领金币", 0.908f, 0.407f),
+        CASH_PROMOTION("提现升级推广", 0.908f, 0.584f)
+    }
+
+    companion object {
+        private const val MUSIC_PACKAGE = "com.miui.player"
+        private const val SECURITY_PACKAGE = "com.miui.securitycenter"
+        private const val REQUIRED_TASKS = 5
+        private const val CHANNEL_ID = "claim_status"
+        private const val NOTIFICATION_ID = 1001
+        private val CLOSE_LABELS = setOf("关闭", "Close", "close", "×", "✕", "X")
+        private val CLOSE_ID_PARTS = listOf("close", "dismiss", "iv_del", "btn_del")
+
+        @Volatile
+        var instance: ClaimAccessibilityService? = null
+            private set
+    }
+}

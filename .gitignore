@@ -1,0 +1,21 @@
+# Android Studio project files
+.gradle/
+.gradle/**
+build/
+**/build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+captures/
+.externalNativeBuild/
+.cxx/
+.kotlin/
+
+# Local build and signing artifacts
+*.apk
+*.aab
+*.zip
+*.log
+*.jks
+*.keystore

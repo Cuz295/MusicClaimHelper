@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">绿钻任务助手</string>
+    <string name="accessibility_description">仅在用户主动启动后，识别小米音乐任务页面、完成浏览并核对进度。遇到未知页面会停止，不自动购买、续费或提现。</string>
+</resources>
