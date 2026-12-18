@@ -110,6 +110,7 @@ class ClaimAccessibilityService : AccessibilityService() {
         var clickRetryUsed = false
         var swipeCount = 0
         var round = 0
+        var dwellExtraMs = 0L
         ClaimStatus.update("已读取任务进度：$progress/5", true)
 
         while (progress < REQUIRED_TASKS) {
@@ -178,8 +179,10 @@ class ClaimAccessibilityService : AccessibilityService() {
             }
 
             clickRetryUsed = false
-            ClaimStatus.log("广告目标已显示，保持页面 5.5 秒")
-            delay(5_500)
+            // 任务只要求从跳转起满 5 秒，返回途中（含最近任务）时间也计入，因此停留秒数可配置。
+            val dwellMs = (configuredDwellMs() + dwellExtraMs).coerceAtMost(15_000)
+            ClaimStatus.log("广告目标已显示，保持页面 ${formatSeconds(dwellMs)}（${dwellModeLabel()}）")
+            delay(dwellMs)
 
             ClaimStatus.log("正在通过系统导航返回任务页")
             returnTowardTaskPage(destination)
@@ -202,6 +205,10 @@ class ClaimAccessibilityService : AccessibilityService() {
             } else {
                 unchangedCount++
                 ClaimStatus.log("返回后进度仍为 $progress/5（第 $unchangedCount 次）")
+                if (isAdaptiveDwell() && dwellExtraMs < 10_000) {
+                    dwellExtraMs += 2_500
+                    ClaimStatus.log("自适应停留已升级：后续广告多停留 2.5 秒")
+                }
                 if (unchangedCount >= 2) {
                     error("同一任务完成后进度没有增加，请手动检查该广告任务")
                 }
@@ -409,6 +416,21 @@ class ClaimAccessibilityService : AccessibilityService() {
         return "前台：$pkg，识别：$sample"
     }
 
+    private fun configuredDwellMs(): Long {
+        val seconds = getSharedPreferences(ClaimPrefs.NAME, MODE_PRIVATE)
+            .getFloat(ClaimPrefs.KEY_SECONDS, 3.0f)
+        return (seconds * 1000).toLong().coerceIn(500L, 15_000L)
+    }
+
+    private fun isAdaptiveDwell(): Boolean {
+        return getSharedPreferences(ClaimPrefs.NAME, MODE_PRIVATE)
+            .getString(ClaimPrefs.KEY_MODE, ClaimPrefs.MODE_ADAPTIVE) == ClaimPrefs.MODE_ADAPTIVE
+    }
+
+    private fun dwellModeLabel(): String = if (isAdaptiveDwell()) "自适应" else "固定"
+
+    private fun formatSeconds(ms: Long): String = "%.1f 秒".format(ms / 1000.0)
+
     private suspend fun selectMusicFromRecents() {
         repeat(2) { attempt ->
             currentCoroutineContext().ensureActive()
@@ -488,8 +510,9 @@ class ClaimAccessibilityService : AccessibilityService() {
 
     private fun findRecentTaskTitle(page: OcrPage): OcrLine? {
         return page.lines.filter {
-            it.normalized.contains("看视频兑豪华绿钻") ||
-                it.normalized.contains("看视频兑换豪华绿钻")
+            // 兼容缩略图标题缺前缀（如“兑豪华绿钻权益”）或多字（“看视频兑换豪华绿钻”）。
+            it.normalized.contains("兑豪华绿钻") ||
+                it.normalized.contains("兑换豪华绿钻")
         }.maxByOrNull { it.bounds.width() * it.bounds.height() }
     }
 
@@ -498,9 +521,10 @@ class ClaimAccessibilityService : AccessibilityService() {
             it.normalized == "音乐" || it.normalized == "小米音乐"
         } ?: page.lines.firstOrNull { it.normalized.contains("小米音乐") }
             ?: page.lines.firstOrNull {
-                // 兼容实机出现的“6音乐”“[音乐”“0音乐”等 OCR 缺字/多字结果。
-                it.normalized.length <= 4 && it.normalized.endsWith("乐") &&
-                    !it.normalized.contains("绿钻")
+                // 兼容实机出现的“6音乐”“[音乐”“0音乐”“音商”等 OCR 缺字/错字结果。
+                val text = it.normalized
+                text.length in 2..4 && !text.contains("绿钻") &&
+                    (text.endsWith("乐") || text.startsWith("音"))
             }
     }
 

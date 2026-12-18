@@ -6,6 +6,14 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+object ClaimPrefs {
+    const val NAME = "claim_settings"
+    const val KEY_MODE = "dwell_mode"
+    const val KEY_SECONDS = "dwell_seconds"
+    const val MODE_ADAPTIVE = "adaptive"
+    const val MODE_FIXED = "fixed"
+}
+
 data class ClaimUiState(
     val serviceConnected: Boolean = false,
     val running: Boolean = false,
